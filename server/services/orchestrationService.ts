@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { ThinkingLevel, Type } from '@google/genai';
 import {
   AgentExecution,
@@ -37,12 +38,20 @@ export interface OrchestrationRequest {
     | 'manual_placement'
     | 'manual_pin';
   verifiedPopulationExposed?: number | null;
+  forceReanalyze?: boolean;
 }
 
 export interface OrchestrationDeps {
   geminiClient: GeminiClient;
   cloudVisionClient: CloudVisionClient;
   store: IncidentStore;
+}
+
+function buildAnalysisCacheKey(req: OrchestrationRequest): string {
+  const imageHash = crypto.createHash('sha256').update(req.imageBuffer).digest('hex');
+  const latPart = req.providedCoordinates ? req.providedCoordinates.lat.toFixed(6) : 'none';
+  const lngPart = req.providedCoordinates ? req.providedCoordinates.lng.toFixed(6) : 'none';
+  return `${imageHash}:${req.disasterType}:${req.mediaType}:${latPart}:${lngPart}:${req.coordinateSourceHint ?? 'none'}`;
 }
 
 function makeExecutionRecord(params: {
@@ -71,18 +80,28 @@ function makeExecutionRecord(params: {
 
 /**
  * Coordinates all 5 specialized AI agents through structured JSON contracts,
- * manages inter-agent dependencies, logs per-agent execution telemetry, and
- * persists the resulting incident bundle.
+ * manages inter-agent dependencies, deduplicates identical media submissions,
+ * logs per-agent execution telemetry, and persists the resulting incident bundle.
  */
 export async function runDisasterAssessmentPipeline(
   req: OrchestrationRequest,
   deps: OrchestrationDeps
-): Promise<StoredAnalysisBundle> {
+): Promise<StoredAnalysisBundle & { cachedHit?: boolean }> {
+  const cacheKey = buildAnalysisCacheKey(req);
+  if (!req.forceReanalyze && !req.incidentId) {
+    const cached = deps.store.getCachedAnalysis(cacheKey);
+    if (cached) {
+      return { ...cached, cachedHit: true };
+    }
+  }
+
   const incidentId =
     req.incidentId ??
     `INC-AI-${Date.now().toString(36).toUpperCase().slice(-5)}`;
   const imageBase64 = req.imageBuffer.toString('base64');
   const executions: AgentExecution[] = [];
+  const importedDatasets = deps.store.getDatasets();
+  const importedRoadDisruptions = deps.store.getImportedRoadDisruptions();
 
   // 1. Agent 1: VisionAgent
   const t1 = Date.now();
@@ -147,6 +166,7 @@ export async function runDisasterAssessmentPipeline(
       coordinateSourceHint:
         req.coordinateSourceHint ?? (req.providedCoordinates ? 'uav_telemetry' : undefined),
       detections: visionOutput.detections,
+      importedDatasets,
     }),
   ]);
   const elapsed23 = Date.now() - t23;
@@ -187,6 +207,7 @@ export async function runDisasterAssessmentPipeline(
         locationLabel: req.locationLabel,
         providedCoordinates: req.providedCoordinates ?? null,
         coordinateSourceHint: req.coordinateSourceHint ?? null,
+        importedDatasetsCount: importedDatasets.length,
       },
       output: {
         coordinates: geospatialContext.coordinates,
@@ -241,6 +262,7 @@ export async function runDisasterAssessmentPipeline(
       damageAssessment,
       geospatialContext,
       priorityBreakdown,
+      importedRoadDisruptions,
     },
     { geminiClient: deps.geminiClient }
   );
@@ -255,6 +277,8 @@ export async function runDisasterAssessmentPipeline(
         incidentId,
         riskScore: priorityBreakdown.totalRiskScore,
         severity: priorityBreakdown.severity,
+        nearbyFacilitiesConsidered: geospatialContext.nearbyFacilities.slice(0, 5).map((f) => f.name),
+        importedRoadDisruptionsCount: importedRoadDisruptions.length,
       },
       output: {
         recommendationsCount: recommendations.length,
@@ -305,6 +329,7 @@ export async function runDisasterAssessmentPipeline(
   };
 
   deps.store.saveBundle(bundle);
+  deps.store.setCachedAnalysis(cacheKey, bundle);
   return bundle;
 }
 

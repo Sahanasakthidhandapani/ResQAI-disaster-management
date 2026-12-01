@@ -158,4 +158,112 @@ describe('Express API Endpoints', () => {
     expect(dispatchRes.status).toBe(200);
     expect(dispatchRes.body.approvalStatus).toBe('dispatched');
   });
+
+  it('normalizes image/jpg MIME alias and rejects invalid captureTime cleanly with HTTP 400', async () => {
+    const { app } = makeTestApp(true);
+
+    const badTimeRes = await request(app)
+      .post('/api/analyze')
+      .field('incidentName', 'Time Check')
+      .field('locationLabel', 'Adyar')
+      .field('disasterType', 'urban_flood')
+      .field('captureTime', 'not-a-valid-date')
+      .attach('media', VALID_JPEG, {
+        filename: 'adyar.jpg',
+        contentType: 'image/jpg',
+      });
+    expect(badTimeRes.status).toBe(400);
+
+    const validJpgAliasRes = await request(app)
+      .post('/api/analyze')
+      .field('incidentName', 'Adyar Crossing')
+      .field('locationLabel', 'Adyar')
+      .field('disasterType', 'urban_flood')
+      .field('captureTime', '2026-11-30T15:00:00Z')
+      .attach('media', VALID_JPEG, {
+        filename: 'adyar.jpg',
+        contentType: 'image/jpg',
+      });
+    expect(validJpgAliasRes.status).toBe(201);
+    expect(validJpgAliasRes.body.incident.incidentName).toBe('Adyar Crossing');
+  });
+
+  it('allows Vercel frontend CORS origins and enforces OPERATOR_ACCESS_TOKEN when configured', async () => {
+    const prevToken = process.env.OPERATOR_ACCESS_TOKEN;
+    process.env.OPERATOR_ACCESS_TOKEN = 'secret-operator-token-123';
+    try {
+      const { app } = makeTestApp(true);
+
+      const corsAllowed = await request(app)
+        .get('/api/health')
+        .set('Origin', 'https://resqai-chennai.vercel.app');
+      expect(corsAllowed.status).toBe(200);
+      expect(corsAllowed.headers['access-control-allow-origin']).toBe(
+        'https://resqai-chennai.vercel.app'
+      );
+
+      const corsBlocked = await request(app)
+        .get('/api/health')
+        .set('Origin', 'https://evil.example.com');
+      expect(corsBlocked.status).toBe(403);
+
+      const unauthAnalyze = await request(app)
+        .post('/api/analyze')
+        .field('incidentName', 'Protected Upload')
+        .field('locationLabel', 'Velachery')
+        .field('disasterType', 'urban_flood')
+        .field('captureTime', '2026-11-30T15:00:00Z')
+        .attach('media', VALID_JPEG, {
+          filename: 'velachery.jpg',
+          contentType: 'image/jpeg',
+        });
+      expect(unauthAnalyze.status).toBe(401);
+
+      const authAnalyze = await request(app)
+        .post('/api/analyze')
+        .set('Authorization', 'Bearer secret-operator-token-123')
+        .field('incidentName', 'Authorized Upload')
+        .field('locationLabel', 'Velachery')
+        .field('disasterType', 'urban_flood')
+        .field('captureTime', '2026-11-30T15:00:00Z')
+        .attach('media', VALID_JPEG, {
+          filename: 'velachery.jpg',
+          contentType: 'image/jpeg',
+        });
+      expect(authAnalyze.status).toBe(201);
+    } finally {
+      if (prevToken === undefined) {
+        delete process.env.OPERATOR_ACCESS_TOKEN;
+      } else {
+        process.env.OPERATOR_ACCESS_TOKEN = prevToken;
+      }
+    }
+  });
+
+  it('POST /api/temporal-compare analyzes valid before/after image pairs', async () => {
+    const store = new IncidentStore();
+    const geminiClient: GeminiClient = {
+      isConfigured: () => true,
+      generateStructuredJson: vi.fn().mockResolvedValue({
+        visibleChanges: ['Expanded water coverage along arterial road'],
+        newlyAffectedAreas: ['Low-lying residential block'],
+        uncertainties: ['Minor oblique angle shift'],
+      }) as GeminiClient['generateStructuredJson'],
+    };
+    const cloudVisionClient: CloudVisionClient = {
+      isConfigured: () => false,
+      localizeObjects: vi.fn() as CloudVisionClient['localizeObjects'],
+    };
+    const app = createExpressApp({ geminiClient, cloudVisionClient, store });
+
+    const res = await request(app)
+      .post('/api/temporal-compare')
+      .field('title', 'Velachery Temporal Check')
+      .attach('beforeImage', VALID_JPEG, { filename: 'before.jpg', contentType: 'image/jpeg' })
+      .attach('afterImage', VALID_JPEG, { filename: 'after.jpg', contentType: 'image/jpeg' });
+
+    expect(res.status).toBe(200);
+    expect(res.body.dataOrigin).toBe('real_ai');
+    expect(res.body.visibleChanges).toHaveLength(1);
+  });
 });

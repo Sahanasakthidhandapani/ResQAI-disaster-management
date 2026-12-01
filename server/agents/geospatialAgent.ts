@@ -6,7 +6,9 @@ import {
   FacilityInfo,
   GeoCoordinate,
   GeoreferencingStatus,
+  ImportedDatasetRecord,
 } from '../../src/types/disaster';
+import { extractImportedFacilities } from '../../src/utils/mapFiltering';
 import { extractImageExifMetadata } from '../utils/exifExtractor';
 
 const COORDINATE_SOURCES = [
@@ -60,6 +62,7 @@ export interface GeospatialAgentInput {
     | 'manual_placement'
     | 'manual_pin';
   detections: DetectionRecord[];
+  importedDatasets?: ImportedDatasetRecord[];
 }
 
 export const GeospatialAgentOutputSchema = z.object({
@@ -84,6 +87,7 @@ export const GeospatialAgentOutputSchema = z.object({
   nearbyFacilities: z.array(z.any()),
   facilitiesSource: z.enum([
     'chennai_reference_haversine',
+    'imported_gis_and_reference',
     'google_places_api',
     'unavailable_no_coordinates',
     'pending_maps_api',
@@ -102,6 +106,7 @@ export interface GeospatialAgentOutput {
   nearbyFacilities: FacilityInfo[];
   facilitiesSource:
     | 'chennai_reference_haversine'
+    | 'imported_gis_and_reference'
     | 'google_places_api'
     | 'unavailable_no_coordinates'
     | 'pending_maps_api';
@@ -226,7 +231,26 @@ export async function runGeospatialAgent(
     };
   });
 
-  const nearbyFacilities = coordinates ? getNearbyChennaiFacilities(coordinates) : [];
+  const importedFacilities =
+    coordinates && rawInput.importedDatasets && rawInput.importedDatasets.length > 0
+      ? extractImportedFacilities(rawInput.importedDatasets, coordinates)
+      : [];
+  const referenceFacilities = coordinates ? getNearbyChennaiFacilities(coordinates) : [];
+  const nearbyFacilities = [...importedFacilities, ...referenceFacilities].sort(
+    (a, b) => a.distanceKm - b.distanceKm
+  );
+
+  const facilitiesSource: GeospatialAgentOutput['facilitiesSource'] = !coordinates
+    ? 'unavailable_no_coordinates'
+    : importedFacilities.length > 0
+    ? 'imported_gis_and_reference'
+    : 'chennai_reference_haversine';
+
+  if (importedFacilities.length > 0) {
+    notes.push(
+      `Incorporated ${importedFacilities.length} imported Chennai GIS emergency facilities into spatial routing context.`
+    );
+  }
 
   const output: GeospatialAgentOutput = {
     incidentId: rawInput.incidentId,
@@ -237,9 +261,7 @@ export async function runGeospatialAgent(
     reliabilityNote,
     georeferencedDetections,
     nearbyFacilities,
-    facilitiesSource: coordinates
-      ? 'chennai_reference_haversine'
-      : 'unavailable_no_coordinates',
+    facilitiesSource,
     notes,
   };
 

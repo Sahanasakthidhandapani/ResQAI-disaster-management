@@ -68,7 +68,7 @@ export function createGeminiClient(): GeminiClient {
 
     async generateStructuredJson<T>(request: GeminiStructuredRequest): Promise<T> {
       const ai = getGenAiInstance();
-      const { aiTimeoutMs } = getServerConfig();
+      const { aiTimeoutMs, geminiModel } = getServerConfig();
 
       const parts: Array<
         { inlineData: { mimeType: string; data: string } } | { text: string }
@@ -92,7 +92,7 @@ export function createGeminiClient(): GeminiClient {
       for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
         try {
           const responsePromise = ai.models.generateContent({
-            model: 'gemini-4-hydrogen',
+            model: geminiModel,
             contents: { parts },
             config: {
               systemInstruction: request.systemInstruction,

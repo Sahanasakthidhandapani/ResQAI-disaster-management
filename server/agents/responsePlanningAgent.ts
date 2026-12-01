@@ -19,6 +19,7 @@ export interface ResponsePlanningInput {
   damageAssessment: DamageAssessment;
   geospatialContext: GeospatialAgentOutput;
   priorityBreakdown: PriorityScoreBreakdown;
+  importedRoadDisruptions?: string[];
 }
 
 export const ResponseRecommendationItemSchema = z.object({
@@ -104,9 +105,16 @@ export async function runResponsePlanningAgent(
         detectionsCount: input.detections.length,
         damageLevel: input.damageAssessment.damageLevel,
         blockedRoadSegments: input.damageAssessment.blockedRoadSegments,
+        importedRoadDisruptions: (input.importedRoadDisruptions ?? []).slice(0, 6),
         evidence: input.damageAssessment.evidence,
         uncertainties: input.damageAssessment.uncertainties,
         coordinatesAvailable: !input.geospatialContext.requiresManualPlacement,
+        nearbyFacilities: input.geospatialContext.nearbyFacilities.slice(0, 5).map((f) => ({
+          name: f.name,
+          type: f.type,
+          distanceKm: f.distanceKm,
+          dataStatus: f.dataStatus ?? 'reference',
+        })),
         priorityScore: input.priorityBreakdown.totalRiskScore,
         priorityJustification: input.priorityBreakdown.justification,
       },

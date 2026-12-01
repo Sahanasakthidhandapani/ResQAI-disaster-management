@@ -28,6 +28,7 @@ import {
   LocationProviderCapability,
   NavSectionId,
 } from '../types/disaster';
+import { apiUrl, getOptionalOperatorHeaders } from '../utils/apiClient';
 import { formatFreshnessLabel } from '../utils/mapFiltering';
 
 interface ChennaiDataAndTrackersViewProps {
@@ -121,11 +122,18 @@ export function ChennaiDataAndTrackersView({
         if (opts.mapping?.latColumn && opts.mapping?.lngColumn) {
           fd.append('columnMapping', JSON.stringify(opts.mapping));
         }
-        res = await fetch('/api/datasets/preview', { method: 'POST', body: fd });
-      } else {
-        res = await fetch('/api/datasets/preview', {
+        res = await fetch(apiUrl('/api/datasets/preview'), {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { ...getOptionalOperatorHeaders() },
+          body: fd,
+        });
+      } else {
+        res = await fetch(apiUrl('/api/datasets/preview'), {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...getOptionalOperatorHeaders(),
+          },
           body: JSON.stringify({
             format: opts.fmt,
             defaultLayerType: opts.layerType,
@@ -326,11 +334,18 @@ export function ChennaiDataAndTrackersView({
           formData.append('columnMapping', JSON.stringify(columnMapping));
         }
         if (notes.trim()) formData.append('notes', notes.trim());
-        res = await fetch('/api/datasets/import', { method: 'POST', body: formData });
-      } else {
-        res = await fetch('/api/datasets/import', {
+        res = await fetch(apiUrl('/api/datasets/import'), {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { ...getOptionalOperatorHeaders() },
+          body: formData,
+        });
+      } else {
+        res = await fetch(apiUrl('/api/datasets/import'), {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...getOptionalOperatorHeaders(),
+          },
           body: JSON.stringify({
             datasetName: datasetName.trim(),
             sourcePortal,
@@ -386,8 +401,9 @@ export function ChennaiDataAndTrackersView({
   const handleDeleteDataset = async (datasetId: string) => {
     setDeletingId(datasetId);
     try {
-      const res = await fetch(`/api/datasets/${encodeURIComponent(datasetId)}`, {
+      const res = await fetch(apiUrl(`/api/datasets/${encodeURIComponent(datasetId)}`), {
         method: 'DELETE',
+        headers: { ...getOptionalOperatorHeaders() },
       });
       if (res.ok) {
         onDatasetDeleted(datasetId);

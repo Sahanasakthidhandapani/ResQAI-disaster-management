@@ -1,5 +1,5 @@
 import { ArrowRight, Bot, CheckCircle2, SlidersHorizontal } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { SectionPanel } from '../components/ui/SectionPanel';
 import { SeverityLabel } from '../components/ui/SeverityLabel';
 import { EmptyState } from '../components/ui/States';
@@ -14,6 +14,14 @@ export function AgentPipelineView({ executions }: AgentPipelineViewProps) {
   const [selectedAgentId, setSelectedAgentId] = useState<string>(
     executions[0]?.executionId ?? ''
   );
+
+  useEffect(() => {
+    setSelectedAgentId((prev) =>
+      executions.some((e) => e.executionId === prev)
+        ? prev
+        : executions[0]?.executionId ?? ''
+    );
+  }, [executions]);
 
   const [simInputs, setSimInputs] = useState<PriorityScoreInputs>({
     humanSafetyRisk: 95,
@@ -52,8 +60,9 @@ export function AgentPipelineView({ executions }: AgentPipelineViewProps) {
                 <div key={exec.executionId} className="flex items-stretch gap-2">
                   <button
                     type="button"
+                    aria-pressed={isSelected}
                     onClick={() => setSelectedAgentId(exec.executionId)}
-                    className={`flex-1 text-left p-3.5 rounded-xl border transition-colors ${
+                    className={`flex-1 text-left p-3.5 rounded-xl border transition-colors focus-visible:outline-2 focus-visible:outline-sky-400 ${
                       isSelected
                         ? 'bg-sky-950/40 border-sky-500/70 text-slate-100'
                         : 'bg-[#090E1A] border-slate-800 hover:border-slate-700 text-slate-300'

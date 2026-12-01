@@ -24,6 +24,15 @@ import {
   PriorityScoreBreakdown,
   ResponseRecommendation,
 } from '../types/disaster';
+import {
+  apiUrl,
+  getOptionalOperatorHeaders,
+  parseApiJson,
+} from '../utils/apiClient';
+import {
+  extractBrowserExifGps,
+  prepareDisasterImageForUpload,
+} from '../utils/imageOptimizer';
 import { validateCoordinates, validateDisasterMediaFile } from '../utils/validation';
 
 export interface AnalysisBundleResponse {
@@ -204,9 +213,22 @@ export function ImageVideoAnalysis({
       const ctx = canvas.getContext('2d');
 
       for (const ts of timestamps) {
-        video.currentTime = ts;
         await new Promise<void>((resolve) => {
-          video.onseeked = () => resolve();
+          let settled = false;
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            video.onseeked = null;
+            clearTimeout(timeoutId);
+            resolve();
+          };
+          const timeoutId = window.setTimeout(finish, 2500);
+          video.onseeked = finish;
+          if (Math.abs(video.currentTime - ts) < 0.05 && video.readyState >= 2) {
+            finish();
+          } else {
+            video.currentTime = ts;
+          }
         });
         if (ctx) {
           ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
@@ -253,6 +275,23 @@ export function ImageVideoAnalysis({
       void extractVideoFrames(file, frameIntervalSec);
     } else {
       setExtractedFrames([]);
+      if (mediaType === 'uav_video') {
+        setMediaType('uav_image');
+      }
+      void extractBrowserExifGps(file).then((exifCoords) => {
+        if (exifCoords) {
+          setLatInput((prev) => (prev.trim() ? prev : String(exifCoords.lat)));
+          setLngInput((prev) => (prev.trim() ? prev : String(exifCoords.lng)));
+          setCoordinateSource('exif_gps');
+          setBrowserAccuracyMeters(exifCoords.accuracyMeters ?? null);
+          setGeoErrorMessage(null);
+          setGeoStatusMessage(
+            exifCoords.accuracyMeters !== undefined
+              ? `EXIF GPS extracted from image metadata (±${exifCoords.accuracyMeters} m).`
+              : 'EXIF GPS coordinates extracted from image metadata.'
+          );
+        }
+      });
       const reader = new FileReader();
       reader.onload = () => {
         if (typeof reader.result === 'string') {
@@ -279,8 +318,16 @@ export function ImageVideoAnalysis({
       return;
     }
 
+    const parsedCaptureDate = captureTime ? new Date(captureTime) : new Date();
+    if (Number.isNaN(parsedCaptureDate.getTime())) {
+      setUploadError('Please enter a valid capture date and time.');
+      return;
+    }
+
     let uploadBlob: Blob | null = selectedFile;
     let uploadFilename = sanitizedFile ?? 'disaster_frame.jpg';
+    let effectiveCoords = coordCheck.coordinates;
+    let effectiveSource = coordinateSource;
     let submittedMediaType: 'uav_image' | 'satellite_image' =
       mediaType === 'satellite_image' ? 'satellite_image' : 'uav_image';
 
@@ -293,6 +340,14 @@ export function ImageVideoAnalysis({
       uploadBlob = await frameRes.blob();
       uploadFilename = `${(sanitizedFile ?? 'uav_video').replace(/\.[^.]+$/, '')}_keyframe.jpg`;
       submittedMediaType = 'uav_image';
+    } else if (selectedFile) {
+      const prepared = await prepareDisasterImageForUpload(selectedFile);
+      uploadBlob = prepared.blob;
+      uploadFilename = prepared.filename;
+      if (!effectiveCoords && prepared.exifCoordinates) {
+        effectiveCoords = prepared.exifCoordinates;
+        effectiveSource = 'exif_gps';
+      }
     }
 
     if (!uploadBlob) {
@@ -309,32 +364,38 @@ export function ImageVideoAnalysis({
       formData.append('pilotZoneId', pilotZoneId);
       formData.append('disasterType', disasterType);
       formData.append('mediaType', submittedMediaType);
-      formData.append('captureTime', new Date(captureTime).toISOString());
-      if (coordCheck.coordinates) {
-        formData.append('lat', String(coordCheck.coordinates.lat));
-        formData.append('lng', String(coordCheck.coordinates.lng));
-        formData.append('coordinateSource', coordinateSource);
-        if (coordinateSource === 'browser_geolocation' && browserAccuracyMeters !== null) {
-          formData.append('accuracyMeters', String(browserAccuracyMeters));
+      formData.append('captureTime', parsedCaptureDate.toISOString());
+      if (effectiveCoords) {
+        formData.append('lat', String(effectiveCoords.lat));
+        formData.append('lng', String(effectiveCoords.lng));
+        formData.append('coordinateSource', effectiveSource);
+        const accuracy =
+          effectiveSource === 'browser_geolocation'
+            ? browserAccuracyMeters
+            : effectiveCoords.accuracyMeters ?? null;
+        if (accuracy !== null && accuracy !== undefined) {
+          formData.append('accuracyMeters', String(accuracy));
         }
       }
 
-      const response = await fetch('/api/analyze', {
+      const response = await fetch(apiUrl('/api/analyze'), {
         method: 'POST',
+        headers: {
+          ...getOptionalOperatorHeaders(),
+        },
         body: formData,
       });
 
-      const body = (await response.json().catch(() => ({}))) as Partial<
-        AnalysisBundleResponse & { error?: string }
-      >;
+      const parsed = await parseApiJson<AnalysisBundleResponse>(response);
 
-      if (!response.ok || !body.incident) {
+      if (!response.ok || !parsed.data?.incident) {
         throw new Error(
-          body.error || `Server returned HTTP ${response.status} during AI analysis.`
+          parsed.error || `Server returned HTTP ${response.status} during AI analysis.`
         );
       }
 
-      onAnalysisCompleted(body as AnalysisBundleResponse);
+      const body = parsed.data;
+      onAnalysisCompleted(body);
       onSelectIncident(body.incident.incidentId);
       setUploadSuccess(
         `Multi-agent AI analysis completed for ${body.incident.incidentId} (${
@@ -350,6 +411,9 @@ export function ImageVideoAnalysis({
       setBrowserAccuracyMeters(null);
       setGeoStatusMessage(null);
       setGeoErrorMessage(null);
+      if (fileInputRef.current) {
+        fileInputRef.current.value = '';
+      }
     } catch (err) {
       setUploadError(
         err instanceof Error ? err.message : 'Unable to complete multi-agent analysis.'
@@ -876,10 +940,19 @@ export function ImageVideoAnalysis({
                   return (
                     <tr
                       key={det.detectionId}
+                      tabIndex={0}
+                      role="button"
+                      aria-pressed={isHighlighted}
                       onClick={() =>
                         setSelectedDetectionId(isHighlighted ? null : det.detectionId)
                       }
-                      className={`cursor-pointer transition-colors ${
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setSelectedDetectionId(isHighlighted ? null : det.detectionId);
+                        }
+                      }}
+                      className={`cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-sky-400 ${
                         isHighlighted ? 'bg-sky-950/40' : 'hover:bg-slate-800/30'
                       }`}
                     >

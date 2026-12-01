@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import express, { NextFunction, Request, Response } from 'express';
 import rateLimit from 'express-rate-limit';
 import multer from 'multer';
@@ -36,16 +37,62 @@ const datasetUpload = multer({
   },
 });
 
+function normalizeUploadMimeType(rawMime: string): string {
+  const lower = (rawMime || '').toLowerCase().trim();
+  if (lower === 'image/jpg' || lower === 'image/pjpeg') return 'image/jpeg';
+  return lower;
+}
+
+function timingSafeTokenMatch(expected: string, provided: string): boolean {
+  const expectedBuf = Buffer.from(expected, 'utf8');
+  const providedBuf = Buffer.from(provided, 'utf8');
+  if (expectedBuf.length !== providedBuf.length) return false;
+  return crypto.timingSafeEqual(expectedBuf, providedBuf);
+}
+
+function requireOperatorToken(req: Request, res: Response, next: NextFunction): void {
+  const { operatorAccessToken } = getServerConfig();
+  if (!operatorAccessToken) {
+    next();
+    return;
+  }
+  const authHeader = req.headers.authorization;
+  const bearerToken =
+    typeof authHeader === 'string' && authHeader.toLowerCase().startsWith('bearer ')
+      ? authHeader.slice(7).trim()
+      : '';
+  const headerToken =
+    typeof req.headers['x-operator-token'] === 'string'
+      ? req.headers['x-operator-token'].trim()
+      : '';
+  const supplied = bearerToken || headerToken;
+  if (!supplied || !timingSafeTokenMatch(operatorAccessToken, supplied)) {
+    res.status(401).json({
+      error: 'Operator authentication required for mutating emergency-response endpoints.',
+    });
+    return;
+  }
+  next();
+}
+
 const AnalyzeFieldsSchema = z.object({
   incidentName: z.string().trim().min(2).max(120),
   locationLabel: z.string().trim().min(2).max(120),
   pilotZoneId: z.string().trim().max(48).optional(),
   disasterType: z.enum(['urban_flood', 'earthquake', 'cyclone', 'landslide']),
   mediaType: z.enum(['uav_image', 'satellite_image']).default('uav_image'),
-  captureTime: z.string().trim().min(1).max(64),
+  captureTime: z
+    .string()
+    .trim()
+    .min(1)
+    .max(64)
+    .refine((val) => !Number.isNaN(Date.parse(val)), {
+      message: 'captureTime must be a valid ISO-8601 or date string.',
+    }),
   lat: z.string().optional(),
   lng: z.string().optional(),
   accuracyMeters: z.string().optional(),
+  forceReanalyze: z.string().optional(),
   coordinateSource: z
     .enum([
       'drone_gps',
@@ -257,6 +304,7 @@ export function createApiRouter(deps: ApiRouterDeps): express.Router {
 
   router.post(
     '/datasets/preview',
+    requireOperatorToken,
     dataRateLimiter,
     datasetUpload.single('datasetFile'),
     (req: Request, res: Response) => {
@@ -310,6 +358,7 @@ export function createApiRouter(deps: ApiRouterDeps): express.Router {
 
   router.post(
     '/datasets/import',
+    requireOperatorToken,
     dataRateLimiter,
     datasetUpload.single('datasetFile'),
     (req: Request, res: Response) => {
@@ -361,7 +410,7 @@ export function createApiRouter(deps: ApiRouterDeps): express.Router {
     }
   );
 
-  router.delete('/datasets/:id', (req: Request, res: Response) => {
+  router.delete('/datasets/:id', requireOperatorToken, (req: Request, res: Response) => {
     const id = String(req.params.id || '').trim();
     if (!id) {
       res.status(400).json({ error: 'Dataset ID is required.' });
@@ -377,6 +426,7 @@ export function createApiRouter(deps: ApiRouterDeps): express.Router {
 
   router.post(
     '/analyze',
+    requireOperatorToken,
     aiRateLimiter,
     upload.single('media'),
     async (req: Request, res: Response, next: NextFunction) => {
@@ -386,9 +436,10 @@ export function createApiRouter(deps: ApiRouterDeps): express.Router {
           return;
         }
 
+        const normalizedMime = normalizeUploadMimeType(req.file.mimetype);
         const fileCheck = validateUploadedImageBuffer(
           req.file.buffer,
-          req.file.mimetype,
+          normalizedMime,
           req.file.originalname
         );
         if (!fileCheck.valid) {
@@ -416,7 +467,7 @@ export function createApiRouter(deps: ApiRouterDeps): express.Router {
           return;
         }
 
-        const dataUrl = `data:${req.file.mimetype};base64,${req.file.buffer.toString('base64')}`;
+        const dataUrl = `data:${normalizedMime};base64,${req.file.buffer.toString('base64')}`;
 
         const bundle = await runDisasterAssessmentPipeline(
           {
@@ -425,9 +476,9 @@ export function createApiRouter(deps: ApiRouterDeps): express.Router {
             pilotZoneId: fieldsParsed.data.pilotZoneId,
             disasterType: fieldsParsed.data.disasterType,
             mediaType: fieldsParsed.data.mediaType,
-            captureTime: fieldsParsed.data.captureTime,
+            captureTime: new Date(fieldsParsed.data.captureTime).toISOString(),
             imageBuffer: req.file.buffer,
-            mimeType: req.file.mimetype as
+            mimeType: normalizedMime as
               | 'image/jpeg'
               | 'image/png'
               | 'image/webp'
@@ -435,6 +486,7 @@ export function createApiRouter(deps: ApiRouterDeps): express.Router {
             imagePreviewDataUrl: dataUrl,
             providedCoordinates: coordCheck.coords,
             coordinateSourceHint: fieldsParsed.data.coordinateSource,
+            forceReanalyze: fieldsParsed.data.forceReanalyze === 'true',
           },
           deps
         );
@@ -448,6 +500,7 @@ export function createApiRouter(deps: ApiRouterDeps): express.Router {
 
   router.post(
     '/temporal-compare',
+    requireOperatorToken,
     aiRateLimiter,
     upload.fields([
       { name: 'beforeImage', maxCount: 1 },
@@ -468,14 +521,17 @@ export function createApiRouter(deps: ApiRouterDeps): express.Router {
           return;
         }
 
+        const beforeMime = normalizeUploadMimeType(beforeFile.mimetype);
+        const afterMime = normalizeUploadMimeType(afterFile.mimetype);
+
         const check1 = validateUploadedImageBuffer(
           beforeFile.buffer,
-          beforeFile.mimetype,
+          beforeMime,
           beforeFile.originalname
         );
         const check2 = validateUploadedImageBuffer(
           afterFile.buffer,
-          afterFile.mimetype,
+          afterMime,
           afterFile.originalname
         );
         if (!check1.valid || !check2.valid) {
@@ -490,25 +546,28 @@ export function createApiRouter(deps: ApiRouterDeps): express.Router {
             ? req.body.title.trim().slice(0, 120)
             : 'Multi-Temporal Disaster Change Analysis';
         const beforeTimestamp =
-          typeof req.body?.beforeTimestamp === 'string' && req.body.beforeTimestamp
-            ? req.body.beforeTimestamp
+          typeof req.body?.beforeTimestamp === 'string' &&
+          beforeFile &&
+          !Number.isNaN(Date.parse(req.body.beforeTimestamp))
+            ? new Date(req.body.beforeTimestamp).toISOString()
             : new Date().toISOString();
         const afterTimestamp =
-          typeof req.body?.afterTimestamp === 'string' && req.body.afterTimestamp
-            ? req.body.afterTimestamp
+          typeof req.body?.afterTimestamp === 'string' &&
+          !Number.isNaN(Date.parse(req.body.afterTimestamp))
+            ? new Date(req.body.afterTimestamp).toISOString()
             : new Date().toISOString();
 
         const result = await runTemporalComparisonAnalysis(
           {
             title,
             beforeBuffer: beforeFile.buffer,
-            beforeMime: beforeFile.mimetype,
+            beforeMime,
             beforeTimestamp,
-            beforeDataUrl: `data:${beforeFile.mimetype};base64,${beforeFile.buffer.toString('base64')}`,
+            beforeDataUrl: `data:${beforeMime};base64,${beforeFile.buffer.toString('base64')}`,
             afterBuffer: afterFile.buffer,
-            afterMime: afterFile.mimetype,
+            afterMime,
             afterTimestamp,
-            afterDataUrl: `data:${afterFile.mimetype};base64,${afterFile.buffer.toString('base64')}`,
+            afterDataUrl: `data:${afterMime};base64,${afterFile.buffer.toString('base64')}`,
           },
           deps.geminiClient
         );
@@ -520,27 +579,31 @@ export function createApiRouter(deps: ApiRouterDeps): express.Router {
     }
   );
 
-  router.patch('/recommendations/:id/approval', (req: Request, res: Response) => {
-    const id = String(req.params.id || '').trim();
-    const parsed = ApprovalSchema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({ error: 'Invalid approval payload.' });
-      return;
-    }
+  router.patch(
+    '/recommendations/:id/approval',
+    requireOperatorToken,
+    (req: Request, res: Response) => {
+      const id = String(req.params.id || '').trim();
+      const parsed = ApprovalSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid approval payload.' });
+        return;
+      }
 
-    const result = deps.store.updateRecommendationApproval(
-      id,
-      parsed.data.approvalStatus,
-      parsed.data.reviewer
-    );
-    if (!result.ok) {
-      res.status(result.status).json({ error: result.error });
-      return;
+      const result = deps.store.updateRecommendationApproval(
+        id,
+        parsed.data.approvalStatus,
+        parsed.data.reviewer
+      );
+      if (!result.ok) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+      res.json(result.recommendation);
     }
-    res.json(result.recommendation);
-  });
+  );
 
-  router.patch('/incidents/:id/location', (req: Request, res: Response) => {
+  router.patch('/incidents/:id/location', requireOperatorToken, (req: Request, res: Response) => {
     const id = String(req.params.id || '').trim();
     const parsed = LocationUpdateSchema.safeParse(req.body);
     if (!parsed.success) {

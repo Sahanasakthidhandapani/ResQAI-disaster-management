@@ -17,6 +17,22 @@ export interface CreateAppOptions {
   locationProviders?: LocationProviderRegistry;
 }
 
+function isAllowedDefaultOrigin(origin: string): boolean {
+  try {
+    const parsed = new URL(origin);
+    const host = parsed.hostname.toLowerCase();
+    return (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host.endsWith('.run.app') ||
+      host.endsWith('.vercel.app') ||
+      host.endsWith('.onrender.com')
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function createExpressApp(options: CreateAppOptions = {}): Express {
   const app = express();
   const cfg = getServerConfig();
@@ -31,29 +47,25 @@ export function createExpressApp(options: CreateAppOptions = {}): Express {
     next();
   });
 
-  // Secure CORS policy (respects configured allowlist; same-origin works without wildcard)
+  // Secure CORS policy (respects configured allowlist; supports Vercel + Render/Cloud Run split deployments)
   app.use(
     cors({
       origin: (origin, callback) => {
         if (!origin) return callback(null, true);
-        if (cfg.allowedOrigins.length === 0) {
-          // Allow localhost and Cloud Run preview same-host origins in dev
-          if (
-            origin.startsWith('http://localhost:') ||
-            origin.startsWith('http://127.0.0.1:') ||
-            origin.endsWith('.run.app')
-          ) {
-            return callback(null, true);
-          }
-          return callback(new Error('Origin not allowed by CORS policy.'));
-        }
         if (cfg.allowedOrigins.includes(origin)) {
+          return callback(null, true);
+        }
+        if (!cfg.hasCustomAllowedOrigins && isAllowedDefaultOrigin(origin)) {
+          return callback(null, true);
+        }
+        if (origin.startsWith('http://localhost:') || origin.startsWith('http://127.0.0.1:')) {
           return callback(null, true);
         }
         return callback(new Error('Origin not allowed by CORS policy.'));
       },
       credentials: false,
       methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
+      allowedHeaders: ['Content-Type', 'Authorization', 'X-Operator-Token', 'X-Requested-With'],
     })
   );
 
@@ -67,6 +79,21 @@ export function createExpressApp(options: CreateAppOptions = {}): Express {
   });
 
   app.use('/api', router);
+
+  app.use(
+    (
+      err: unknown,
+      _req: express.Request,
+      res: express.Response,
+      next: express.NextFunction
+    ) => {
+      if (err instanceof Error && err.message === 'Origin not allowed by CORS policy.') {
+        res.status(403).json({ error: err.message });
+        return;
+      }
+      next(err);
+    }
+  );
 
   return app;
 }

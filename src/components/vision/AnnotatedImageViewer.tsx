@@ -1,5 +1,5 @@
 import { Download, Eye, EyeOff, Image as ImageIcon } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { DetectionRecord, ObjectClass } from '../../types/disaster';
 
 interface AnnotatedImageViewerProps {
@@ -32,6 +32,10 @@ export function AnnotatedImageViewer({
   const [activeClassFilter, setActiveClassFilter] = useState<ObjectClass | 'All'>('All');
   const [imageError, setImageError] = useState(false);
   const [exportStatus, setExportStatus] = useState<string | null>(null);
+
+  useEffect(() => {
+    setImageError(false);
+  }, [imageUrl]);
 
   const visibleDetections =
     activeClassFilter === 'All'

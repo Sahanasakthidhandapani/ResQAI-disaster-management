@@ -140,4 +140,137 @@ describe('OrchestrationService end-to-end 5-agent pipeline', () => {
     ).rejects.toThrow('GEMINI_API_KEY missing');
     expect(store.getAllState().incidents).toHaveLength(0);
   });
+
+  it('deduplicates identical image analyses via SHA-256 cache and integrates imported GIS facilities into Agents 3 & 5', async () => {
+    const generateMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        detections: [
+          {
+            objectClass: 'Vehicle',
+            labelDetail: 'Stranded bus',
+            confidence: 0.9,
+            xMin: 0.2,
+            yMin: 0.3,
+            xMax: 0.4,
+            yMax: 0.5,
+          },
+        ],
+        notes: ['Vehicle localized.'],
+      })
+      .mockResolvedValueOnce({
+        damageLevel: 'high',
+        floodExtentSummary: 'Main junction inundated',
+        damagedBuildingsEstimate: 1,
+        blockedRoadSegments: ['Velachery Main Rd'],
+        observations: [],
+        evidence: ['Water surrounds stranded vehicle'],
+        uncertainties: ['Depth unverified'],
+        confidence: 0.86,
+      })
+      .mockResolvedValueOnce({
+        recommendations: [
+          {
+            priority: 'high',
+            recommendedAction: 'Stage rescue team at imported shelter',
+            teamType: 'Swift-Water Team',
+            resources: ['Rescue Boat'],
+            reason: 'Stranded vehicle in flooded junction',
+            supportingEvidence: ['VisionAgent Vehicle detection'],
+            uncertaintyNote: 'Confirm road access prior to dispatch.',
+          },
+        ],
+      });
+
+    const geminiClient: GeminiClient = {
+      isConfigured: () => true,
+      generateStructuredJson: generateMock as GeminiClient['generateStructuredJson'],
+    };
+    const cloudVisionClient: CloudVisionClient = {
+      isConfigured: () => false,
+      localizeObjects: vi.fn().mockResolvedValue({
+        configured: false,
+        provider: 'unconfigured',
+        detections: [],
+      }),
+    };
+
+    const store = new IncidentStore();
+    store.saveDataset({
+      datasetId: 'DS-GIS-TEST',
+      datasetName: 'GCC Shelters & Flooded Roads',
+      sourcePortal: 'chennai_corporation',
+      sourceLabel: 'Greater Chennai Corporation',
+      sourceUrl: 'https://www.chennaicorporation.gov.in/',
+      format: 'csv',
+      collectionDate: '2026-11-30',
+      lastUpdated: '2026-11-30T10:00:00Z',
+      importedAt: '2026-11-30T10:05:00Z',
+      dataStatus: 'imported',
+      recordCount: 2,
+      features: [
+        {
+          featureId: 'F1',
+          title: 'Velachery Relief Shelter Hub',
+          category: 'emergency_shelter',
+          layerType: 'emergency_facility',
+          geometryType: 'Point',
+          coordinates: { lat: 12.976, lng: 80.221 },
+          properties: {},
+        },
+        {
+          featureId: 'F2',
+          title: '100ft Bypass Approach',
+          category: 'road',
+          layerType: 'road',
+          roadAccessibility: 'flooded_impassable',
+          geometryType: 'Point',
+          coordinates: { lat: 12.977, lng: 80.222 },
+          properties: {},
+        },
+      ],
+      notes: 'Test GIS dataset',
+    });
+
+    const reqPayload = {
+      incidentName: 'Cache & GIS Test',
+      locationLabel: 'Velachery',
+      disasterType: 'urban_flood' as const,
+      mediaType: 'uav_image' as const,
+      captureTime: '2026-11-30T16:00:00Z',
+      imageBuffer: SAMPLE_JPEG_BUFFER,
+      mimeType: 'image/jpeg' as const,
+      imagePreviewDataUrl: 'data:image/jpeg;base64,test',
+      providedCoordinates: { lat: 12.9756, lng: 80.2207 },
+    };
+
+    const first = await runDisasterAssessmentPipeline(reqPayload, {
+      geminiClient,
+      cloudVisionClient,
+      store,
+    });
+    expect(first.cachedHit).toBeUndefined();
+    expect(generateMock).toHaveBeenCalledTimes(3);
+
+    const agent3Exec = first.agentExecutions.find(
+      (e) => e.agentName === 'GeospatialIntelligenceAgent'
+    );
+    expect(agent3Exec?.output.facilitiesSource).toBe('imported_gis_and_reference');
+
+    const agent5Exec = first.agentExecutions.find(
+      (e) => e.agentName === 'EmergencyResponsePlanningAgent'
+    );
+    expect(agent5Exec?.input.nearbyFacilitiesConsidered).toContain('Velachery Relief Shelter Hub');
+    expect(agent5Exec?.input.importedRoadDisruptionsCount).toBe(1);
+
+    // Repeat identical submission hits cache instead of burning duplicate Gemini API calls
+    const second = await runDisasterAssessmentPipeline(reqPayload, {
+      geminiClient,
+      cloudVisionClient,
+      store,
+    });
+    expect(second.cachedHit).toBe(true);
+    expect(second.incident.incidentId).toBe(first.incident.incidentId);
+    expect(generateMock).toHaveBeenCalledTimes(3);
+  });
 });

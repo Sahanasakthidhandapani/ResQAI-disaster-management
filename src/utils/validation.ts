@@ -42,9 +42,21 @@ export function sanitizeFilename(rawName: string): string {
 export function validateDisasterMediaFile(file: File): FileValidationResult {
   const sanitizedFilename = sanitizeFilename(file.name);
   const lowerName = sanitizedFilename.toLowerCase();
+  const normalizedType =
+    file.type === 'image/jpg' || file.type === 'image/pjpeg'
+      ? 'image/jpeg'
+      : file.type;
 
-  const isImageMime = (ALLOWED_IMAGE_MIME_TYPES as readonly string[]).includes(file.type);
-  const isVideoMime = (ALLOWED_VIDEO_MIME_TYPES as readonly string[]).includes(file.type);
+  const validImageExt = /\.(jpe?g|png|webp|tiff?)$/i.test(lowerName);
+  const validVideoExt = /\.(mp4|webm)$/i.test(lowerName);
+  const isGenericMime = !normalizedType || normalizedType === 'application/octet-stream';
+
+  const isImageMime =
+    (ALLOWED_IMAGE_MIME_TYPES as readonly string[]).includes(normalizedType) ||
+    (isGenericMime && validImageExt);
+  const isVideoMime =
+    (ALLOWED_VIDEO_MIME_TYPES as readonly string[]).includes(normalizedType) ||
+    (isGenericMime && validVideoExt);
 
   if (!isImageMime && !isVideoMime) {
     return {
@@ -56,8 +68,7 @@ export function validateDisasterMediaFile(file: File): FileValidationResult {
   }
 
   if (isImageMime) {
-    const validExt = /\.(jpe?g|png|webp|tiff?)$/i.test(lowerName);
-    if (!validExt) {
+    if (!validImageExt) {
       return {
         valid: false,
         mediaKind: null,
@@ -76,7 +87,6 @@ export function validateDisasterMediaFile(file: File): FileValidationResult {
     return { valid: true, mediaKind: 'image', sanitizedFilename };
   }
 
-  const validVideoExt = /\.(mp4|webm)$/i.test(lowerName);
   if (!validVideoExt) {
     return {
       valid: false,

@@ -59,6 +59,7 @@ export class IncidentStore {
   private recommendations = new Map<string, ResponseRecommendation>();
   private importedDatasets = new Map<string, ImportedDatasetRecord>();
   private roadConditions = new Map<string, RoadConditionRecord>();
+  private analysisCache = new Map<string, StoredAnalysisBundle>();
   private readonly persistFilePath: string | null;
 
   constructor(options: IncidentStoreOptions = {}) {
@@ -66,6 +67,39 @@ export class IncidentStore {
     if (this.persistFilePath) {
       this.loadFromDisk();
     }
+  }
+
+  getCachedAnalysis(cacheKey: string): StoredAnalysisBundle | undefined {
+    const cached = this.analysisCache.get(cacheKey);
+    if (!cached) return undefined;
+    if (!this.incidents.has(cached.incident.incidentId)) {
+      this.analysisCache.delete(cacheKey);
+      return undefined;
+    }
+    return cached;
+  }
+
+  setCachedAnalysis(cacheKey: string, bundle: StoredAnalysisBundle): void {
+    if (this.analysisCache.size > 100) {
+      const oldestKey = this.analysisCache.keys().next().value;
+      if (oldestKey) this.analysisCache.delete(oldestKey);
+    }
+    this.analysisCache.set(cacheKey, bundle);
+  }
+
+  getImportedRoadDisruptions(): string[] {
+    const items: string[] = [];
+    for (const ds of this.importedDatasets.values()) {
+      for (const feat of ds.features) {
+        if (
+          feat.roadAccessibility === 'flooded_impassable' ||
+          feat.roadAccessibility === 'partially_blocked'
+        ) {
+          items.push(`${feat.title} (${feat.roadAccessibility}, ${ds.sourceLabel})`);
+        }
+      }
+    }
+    return items.slice(0, 12);
   }
 
   private loadFromDisk(): void {

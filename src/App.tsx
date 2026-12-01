@@ -49,6 +49,7 @@ import {
   ResponseRecommendation,
   RoadConditionRecord,
 } from './types/disaster';
+import { apiUrl, getOptionalOperatorHeaders } from './utils/apiClient';
 import { extractImportedFacilities } from './utils/mapFiltering';
 import { rankPriorityZones } from './utils/riskScoring';
 
@@ -134,6 +135,7 @@ export default function App() {
 
   // Tier 2 Google Maps Platform Quota Exceeded Banner State
   const [gmpQuotaExceeded, setGmpQuotaExceeded] = useState(false);
+  const [syncError, setSyncError] = useState<string | null>(null);
 
   useEffect(() => {
     const onQuotaExceeded = () => setGmpQuotaExceeded(true);
@@ -146,10 +148,10 @@ export default function App() {
     const loadServerState = async () => {
       try {
         const [healthRes, incidentsRes, datasetsRes, providersRes] = await Promise.all([
-          fetch('/api/health'),
-          fetch('/api/incidents'),
-          fetch('/api/datasets'),
-          fetch('/api/location-providers'),
+          fetch(apiUrl('/api/health')),
+          fetch(apiUrl('/api/incidents')),
+          fetch(apiUrl('/api/datasets')),
+          fetch(apiUrl('/api/location-providers')),
         ]);
         if (!active) return;
 
@@ -331,19 +333,36 @@ export default function App() {
       setDemoIncidents(updater);
     } else {
       setRealIncidents(updater);
-      await fetch(`/api/incidents/${encodeURIComponent(incidentId)}/location`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          lat: sanitizedCoords.lat,
-          lng: sanitizedCoords.lng,
-          coordinateSource: source,
-          ...(sanitizedCoords.accuracyMeters !== undefined
-            ? { accuracyMeters: sanitizedCoords.accuracyMeters }
-            : {}),
-          reliabilityNote: note,
-        }),
-      }).catch(() => undefined);
+      setSyncError(null);
+      try {
+        const res = await fetch(
+          apiUrl(`/api/incidents/${encodeURIComponent(incidentId)}/location`),
+          {
+            method: 'PATCH',
+            headers: {
+              'Content-Type': 'application/json',
+              ...getOptionalOperatorHeaders(),
+            },
+            body: JSON.stringify({
+              lat: sanitizedCoords.lat,
+              lng: sanitizedCoords.lng,
+              coordinateSource: source,
+              ...(sanitizedCoords.accuracyMeters !== undefined
+                ? { accuracyMeters: sanitizedCoords.accuracyMeters }
+                : {}),
+              reliabilityNote: note,
+            }),
+          }
+        );
+        if (!res.ok) {
+          const payload = (await res.json().catch(() => ({}))) as { error?: string };
+          setSyncError(
+            payload.error || `Unable to save updated location (HTTP ${res.status}).`
+          );
+        }
+      } catch {
+        setSyncError('Network error while persisting incident coordinates.');
+      }
     }
   };
 
@@ -367,14 +386,28 @@ export default function App() {
       setDemoRecommendations(updater);
     } else {
       setRealRecommendations(updater);
-      await fetch(
-        `/api/recommendations/${encodeURIComponent(recommendationId)}/approval`,
-        {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ approvalStatus: status, reviewer: 'Duty Commander' }),
+      setSyncError(null);
+      try {
+        const res = await fetch(
+          apiUrl(`/api/recommendations/${encodeURIComponent(recommendationId)}/approval`),
+          {
+            method: 'PATCH',
+            headers: {
+              'Content-Type': 'application/json',
+              ...getOptionalOperatorHeaders(),
+            },
+            body: JSON.stringify({ approvalStatus: status, reviewer: 'Duty Commander' }),
+          }
+        );
+        if (!res.ok) {
+          const payload = (await res.json().catch(() => ({}))) as { error?: string };
+          setSyncError(
+            payload.error || `Unable to save approval status (HTTP ${res.status}).`
+          );
         }
-      ).catch(() => undefined);
+      } catch {
+        setSyncError('Network error while updating recommendation approval.');
+      }
     }
   };
 
@@ -384,6 +417,28 @@ export default function App() {
 
   return (
     <div className="min-h-screen flex flex-col bg-[#090E1A] text-slate-100">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[60] focus:px-3 focus:py-2 focus:rounded-lg focus:bg-sky-600 focus:text-white focus:text-xs focus:font-semibold"
+      >
+        Skip to main content
+      </a>
+      {syncError && (
+        <div
+          role="alert"
+          aria-live="assertive"
+          className="sticky top-0 z-50 bg-red-950/95 border-b border-red-500/50 px-4 py-2 text-xs text-red-100 flex items-center justify-between gap-2"
+        >
+          <span>{syncError}</span>
+          <button
+            type="button"
+            onClick={() => setSyncError(null)}
+            className="px-2 py-0.5 rounded border border-red-500/40 text-[11px] hover:bg-red-900"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
       {gmpQuotaExceeded && (
         <div
           role="alert"

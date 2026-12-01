@@ -4,6 +4,12 @@ import { SectionPanel } from '../components/ui/SectionPanel';
 import { DataOriginText } from '../components/ui/SeverityLabel';
 import { EmptyState, NoticeBanner } from '../components/ui/States';
 import { ObjectClass, TemporalComparisonResult } from '../types/disaster';
+import {
+  apiUrl,
+  getOptionalOperatorHeaders,
+  parseApiJson,
+} from '../utils/apiClient';
+import { prepareDisasterImageForUpload } from '../utils/imageOptimizer';
 import { validateDisasterMediaFile } from '../utils/validation';
 
 interface MultiTemporalViewProps {
@@ -68,24 +74,30 @@ export function MultiTemporalView({
     setUploadNotice(null);
     setIsComparing(true);
     try {
+      const [prepBefore, prepAfter] = await Promise.all([
+        prepareDisasterImageForUpload(customBeforeFile),
+        prepareDisasterImageForUpload(customAfterFile),
+      ]);
+
       const formData = new FormData();
-      formData.append('beforeImage', customBeforeFile);
-      formData.append('afterImage', customAfterFile);
+      formData.append('beforeImage', prepBefore.blob, prepBefore.filename);
+      formData.append('afterImage', prepAfter.blob, prepAfter.filename);
       formData.append('title', 'Operator Multi-Temporal Comparison');
       formData.append('beforeTimestamp', new Date(customBeforeFile.lastModified).toISOString());
       formData.append('afterTimestamp', new Date(customAfterFile.lastModified).toISOString());
 
-      const res = await fetch('/api/temporal-compare', {
+      const res = await fetch(apiUrl('/api/temporal-compare'), {
         method: 'POST',
+        headers: {
+          ...getOptionalOperatorHeaders(),
+        },
         body: formData,
       });
-      const body = (await res.json().catch(() => ({}))) as Partial<
-        TemporalComparisonResult & { error?: string }
-      >;
-      if (!res.ok || !body.comparisonId) {
-        throw new Error(body.error || `Temporal comparison failed (HTTP ${res.status}).`);
+      const parsed = await parseApiJson<TemporalComparisonResult>(res);
+      if (!res.ok || !parsed.data?.comparisonId) {
+        throw new Error(parsed.error || `Temporal comparison failed (HTTP ${res.status}).`);
       }
-      setLiveResult(body as TemporalComparisonResult);
+      setLiveResult(parsed.data);
     } catch (err) {
       setUploadNotice(
         err instanceof Error ? err.message : 'Unable to analyze temporal imagery.'
