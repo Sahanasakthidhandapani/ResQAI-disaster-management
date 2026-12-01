@@ -172,8 +172,6 @@ Historical datasets must remain distinguishable from live incident information.
 
 ## 🚧 Development Status
 
-**Current development stage: Phase 3 completed / Phase 4 pending.**
-
 The project is being developed incrementally, with ongoing improvements to dataset integration, agent functionality, validation, testing, and deployment readiness.
 
 ## 🔮 Future Enhancements
